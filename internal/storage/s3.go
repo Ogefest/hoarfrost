@@ -430,6 +430,35 @@ func (s *S3) Dirs(ctx context.Context, prefix string) ([]string, error) {
 	return out, nil
 }
 
+// ListShallow lists the objects directly under prefix and its common
+// prefixes with one delimited listing (see ShallowLister).
+func (s *S3) ListShallow(ctx context.Context, prefix string) ([]Object, []string, error) {
+	if prefix != "" && !strings.HasSuffix(prefix, "/") {
+		return nil, nil, fmt.Errorf("storage: shallow list of %q: prefix must end in /", prefix)
+	}
+	full := s.key(prefix)
+	if s.cfg.Prefix != "" && prefix == "" {
+		full = s.cfg.Prefix + "/"
+	}
+	var objs []Object
+	var dirs []string
+	for obj := range s.client.ListObjects(ctx, s.cfg.Bucket, minio.ListObjectsOptions{Prefix: full, Recursive: false}) {
+		if obj.Err != nil {
+			return nil, nil, obj.Err
+		}
+		key := obj.Key
+		if s.cfg.Prefix != "" {
+			key = strings.TrimPrefix(key, s.cfg.Prefix+"/")
+		}
+		if strings.HasSuffix(key, "/") {
+			dirs = append(dirs, key)
+			continue
+		}
+		objs = append(objs, Object{Key: key, Size: obj.Size})
+	}
+	return objs, dirs, nil
+}
+
 func (s *S3) Delete(ctx context.Context, key string) error {
 	if err := ValidKey(key); err != nil {
 		return err

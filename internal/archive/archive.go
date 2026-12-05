@@ -38,6 +38,12 @@ type Archive struct {
 	// (DefaultVolumeSize when 0). A volume is built in SpoolDir and stored
 	// with one request, so SpoolDir needs about this much free space.
 	VolumeSize int64
+	// IncomingListTimeout bounds listing the capture files of one week in
+	// storage (DefaultIncomingListTimeout when 0), done when indexing open
+	// weeks at the start and writing missing CDXJ files: a week begun
+	// before the daily directories may take many hours to list on some S3
+	// servers, and is given up instead. Sealing does not list.
+	IncomingListTimeout time.Duration
 
 	mu      sync.Mutex
 	readers map[string]*list.Element
@@ -53,6 +59,9 @@ func New(st storage.Storage, idx *index.DB, spool string, log *slog.Logger) *Arc
 	return &Archive{Storage: st, Index: idx, SpoolDir: spool, Log: log, Now: time.Now,
 		IncomingRetention: 30 * 24 * time.Hour, readers: map[string]*list.Element{}, lru: list.New()}
 }
+
+// DefaultIncomingListTimeout is the default IncomingListTimeout.
+const DefaultIncomingListTimeout = 15 * time.Minute
 
 // DefaultVolumeSize is the default capture bytes of one volume of a week.
 const DefaultVolumeSize = 4 << 30

@@ -144,7 +144,7 @@ func TestRecordsRawExchange(t *testing.T) {
 	if !strings.HasSuffix(cf.Name, ".warc.gz") || !strings.Contains(cf.Name, "-test_source-") {
 		t.Fatalf("name %s", cf.Name)
 	}
-	if cf.Key() != "incoming/2026/W41/"+cf.Name {
+	if cf.Key() != "incoming/2026/W41/"+cf.Name[:8]+"/"+cf.Name {
 		t.Fatalf("key %s", cf.Key())
 	}
 	recs := readFile(t, cf)
