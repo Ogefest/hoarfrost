@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -271,43 +272,44 @@ func (a *Archive) sealVolumes(ctx context.Context, ep epoch.ID, opts SealOptions
 	if len(done) > 0 {
 		log.Warn("resuming an interrupted seal", "volumes", len(done))
 	}
-	log.Info("listing incoming capture files", "prefix", ep.IncomingPrefix())
+	// The capture files to package come from the index, which knows every
+	// file a worker completed (and Reindex adds files found in storage
+	// without an entry), not from listing the week in storage: a week of
+	// millions of files takes hours or days to list on some S3 servers. A
+	// file missing from storage fails its volume when it is read; a stored
+	// file the index lacks is left out and kept by Cleanup.
 	t := a.Now()
-	objs, err := a.Storage.List(ctx, ep.IncomingPrefix())
+	indexed, err := a.Index.Files(ctx, a.name(), ep)
 	if err != nil {
 		return nil, err
 	}
-	log.Info("incoming files listed", "objects", len(objs), "took", a.Now().Sub(t).Round(time.Millisecond))
+	log.Info("indexed capture files read", "files", len(indexed), "took", a.Now().Sub(t).Round(time.Millisecond))
+	locs := make([]string, 0, len(indexed))
+	for loc := range indexed {
+		if strings.HasPrefix(loc, ep.IncomingPrefix()) && strings.HasSuffix(loc, ".warc.gz") {
+			locs = append(locs, loc)
+		}
+	}
+	sort.Strings(locs)
 	keys := map[string]string{} // capture name -> incoming key
 	var inputs []wacz.Input
-	for _, o := range objs {
-		if !strings.HasSuffix(o.Key, ".warc.gz") {
-			continue
+	for _, key := range locs {
+		if prev, ok := keys[path.Base(key)]; ok {
+			return nil, fmt.Errorf("archive: capture %s indexed twice: %s and %s", path.Base(key), prev, key)
 		}
-		key := o.Key
 		keys[path.Base(key)] = key
 		if packaged[key] {
 			continue
 		}
-		total += o.Size
-		inputs = append(inputs, wacz.Input{Name: path.Base(key), Size: o.Size, Open: func(ctx context.Context) (io.ReadCloser, error) {
+		size := indexed[key]
+		total += size
+		inputs = append(inputs, wacz.Input{Name: path.Base(key), Size: size, Open: func(ctx context.Context) (io.ReadCloser, error) {
 			rc, _, err := storage.Stream(ctx, a.Storage, key)
 			return rc, err
 		}})
 	}
 	if len(inputs) == 0 && len(done) == 0 {
 		return nil, ErrEmptyEpoch
-	}
-	t = a.Now()
-	indexed, err := a.Index.Files(ctx, a.name(), ep)
-	if err != nil {
-		return nil, err
-	}
-	log.Info("indexed capture files read", "files", len(indexed), "took", a.Now().Sub(t).Round(time.Millisecond))
-	for loc := range indexed {
-		if strings.HasPrefix(loc, "incoming/") && keys[path.Base(loc)] != loc {
-			return nil, fmt.Errorf("archive: indexed capture %s missing from storage", loc)
-		}
 	}
 
 	// Volumes and sort files live in a directory of the week, emptied
@@ -547,10 +549,6 @@ func (a *Archive) Cleanup(ctx context.Context) (int, error) {
 		if c.IncomingDeleted || c.State != index.StateVerified || now.Before(c.IncomingDeleteAfter) {
 			continue
 		}
-		objs, err := a.Storage.List(ctx, c.Epoch.IncomingPrefix())
-		if err != nil {
-			return deleted, err
-		}
 		// Only capture files verified to be in the package are removed
 		// (with their .cdxj); others, e.g. stored by a worker whose
 		// completion came too late, stay for a person to look at.
@@ -558,26 +556,48 @@ func (a *Archive) Cleanup(ctx context.Context) (int, error) {
 		if err != nil {
 			return deleted, err
 		}
-		var kept []string
-		for _, o := range objs {
-			if packaged != nil && !packaged[strings.TrimSuffix(o.Key, ".cdxj")+".warc.gz"] && !packaged[o.Key] {
-				kept = append(kept, o.Key)
-				continue
+		// The packaged keys are deleted, each with its .cdxj, without
+		// listing the week, which takes hours on a large week in some S3
+		// servers; an old catalog without the list of its captures has
+		// every listed file of the week deleted.
+		var del []string
+		if packaged != nil {
+			for k := range packaged {
+				del = append(del, k)
 			}
-			a.forget(o.Key)
-			if err := a.Storage.Delete(ctx, o.Key); err != nil {
+			sort.Strings(del)
+		} else {
+			objs, err := a.listIncoming(ctx, c.Epoch)
+			if err != nil {
 				return deleted, err
 			}
-			deleted++
+			for _, o := range objs {
+				del = append(del, o.Key)
+			}
 		}
-		if len(kept) > 0 {
-			a.Log.Warn("incoming files not in the package kept", "epoch", c.Epoch, "files", len(kept), "first", kept[0])
+		n := 0
+		for _, k := range del {
+			if err := ctx.Err(); err != nil {
+				return deleted, err
+			}
+			keys := []string{k}
+			if packaged != nil {
+				keys = append(keys, IndexKey(k))
+			}
+			for _, key := range keys {
+				a.forget(key)
+				if err := a.Storage.Delete(ctx, key); err != nil {
+					return deleted, err
+				}
+			}
+			n++
 		}
+		deleted += n
 		c.IncomingDeleted = true
 		if err := a.WriteCatalog(ctx, c); err != nil {
 			return deleted, err
 		}
-		a.Log.Info("incoming files removed", "epoch", c.Epoch, "files", len(objs)-len(kept))
+		a.Log.Info("incoming files removed", "epoch", c.Epoch, "files", n)
 	}
 	return deleted, nil
 }

@@ -251,6 +251,49 @@ func (s *FS) Dirs(ctx context.Context, prefix string) ([]string, error) {
 	return out, nil
 }
 
+// ListShallow lists the files directly under prefix and the directories
+// below it (see ShallowLister).
+func (s *FS) ListShallow(ctx context.Context, prefix string) ([]Object, []string, error) {
+	if prefix != "" && !strings.HasSuffix(prefix, "/") {
+		return nil, nil, fmt.Errorf("storage: shallow list of %q: prefix must end in /", prefix)
+	}
+	dir := s.root
+	if prefix != "" {
+		p, err := s.path(strings.TrimSuffix(prefix, "/"))
+		if err != nil {
+			return nil, nil, err
+		}
+		dir = p
+	}
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	var objs []Object
+	var dirs []string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), tmpPrefix) {
+			continue
+		}
+		if e.IsDir() {
+			dirs = append(dirs, prefix+e.Name()+"/")
+			continue
+		}
+		info, err := e.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		objs = append(objs, Object{Key: prefix + e.Name(), Size: info.Size()})
+	}
+	return objs, dirs, nil
+}
+
 func (s *FS) Stat(ctx context.Context, key string) (Object, error) {
 	p, err := s.path(key)
 	if err != nil {

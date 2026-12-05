@@ -156,7 +156,12 @@ week, which is negligible compared to thousands of captures.
 ### Data lifecycle
 
 1. **Capture.** One page with all its resources becomes one WARC file in
-   `incoming/<year>/W<week>/`, with a CDXJ index next to it. The unit of
+   `incoming/<year>/W<week>/<YYYYMMDD>/` (the UTC day its name starts with),
+   with a CDXJ index next to it. Daily directories keep a week of millions
+   of files listable: S3 servers storing objects as files (e.g. versitygw)
+   answer each page of listing a huge directory in minutes. Weeks begun
+   before this layout hold their files directly in `incoming/<year>/W<week>/`;
+   listings read the week's directory and each daily directory separately. The unit of
    writing is the page, not the resource: roughly a thousand objects a day,
    not tens of thousands.
 2. **Seal.** After the end of the week and the grace period
@@ -167,7 +172,9 @@ week, which is negligible compared to thousands of captures.
 
 ### Sealing
 
-1. List `incoming/<year>/W<week>/` and compare it with the index.
+1. Read the week's capture files from the index, which holds every file a
+   worker completed (indexing at start adds files found in storage without
+   an entry). The week is not listed in storage.
 2. Split the capture files, in package order, into **volumes** of at most
    `HOARFROST_VOLUME_SIZE` bytes (default 4 GiB; a capture file is never
    split, a larger one gets a volume of its own). For each volume:

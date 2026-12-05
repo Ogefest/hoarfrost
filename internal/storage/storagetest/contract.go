@@ -21,6 +21,7 @@ func Run(t *testing.T, newStorage func(t *testing.T) storage.Storage) {
 	t.Run("PutOpenReadAt", func(t *testing.T) { testPutOpen(t, newStorage(t)) })
 	t.Run("List", func(t *testing.T) { testList(t, newStorage(t)) })
 	t.Run("Dirs", func(t *testing.T) { testDirs(t, newStorage(t)) })
+	t.Run("ListShallow", func(t *testing.T) { testListShallow(t, newStorage(t)) })
 	t.Run("StatDelete", func(t *testing.T) { testStatDelete(t, newStorage(t)) })
 	t.Run("AtomicPut", func(t *testing.T) { testAtomic(t, newStorage(t)) })
 	t.Run("InvalidKeys", func(t *testing.T) { testInvalidKeys(t, newStorage(t)) })
@@ -204,6 +205,37 @@ func testList(t *testing.T, s storage.Storage) {
 		if fmt.Sprint(got) != fmt.Sprint(want) {
 			t.Errorf("List(%q) = %v, want %v", prefix, got, want)
 		}
+	}
+}
+
+func testListShallow(t *testing.T, s storage.Storage) {
+	ctx := context.Background()
+	for i, k := range []string{
+		"incoming/2026/W49/20261130T230016Z-a.warc.gz",
+		"incoming/2026/W49/20261201/20261201T010000Z-b.warc.gz",
+		"incoming/2026/W49/20261202/20261202T010000Z-c.warc.gz",
+		"incoming/2026/W49/20261202/20261202T020000Z-d.warc.gz",
+		"incoming/2026/W490.txt",
+	} {
+		if err := storage.PutBytes(ctx, s, k, []byte(strconv.Itoa(i*10))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	objs, dirs, err := storage.ListShallow(ctx, s, "incoming/2026/W49/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(objs) != 1 || objs[0].Key != "incoming/2026/W49/20261130T230016Z-a.warc.gz" || objs[0].Size != 1 {
+		t.Errorf("objects %+v", objs)
+	}
+	if want := "[incoming/2026/W49/20261201/ incoming/2026/W49/20261202/]"; fmt.Sprint(dirs) != want {
+		t.Errorf("dirs %v, want %s", dirs, want)
+	}
+	if objs, dirs, err := storage.ListShallow(ctx, s, "nothing/"); err != nil || len(objs) != 0 || len(dirs) != 0 {
+		t.Errorf("missing prefix: %v %v %v", objs, dirs, err)
+	}
+	if _, _, err := storage.ListShallow(ctx, s, "incoming"); err == nil {
+		t.Error("ListShallow accepted a prefix not ending in /")
 	}
 }
 

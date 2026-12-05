@@ -226,7 +226,9 @@ An epoch is an ISO week (UTC). The epoch of a capture is decided when the
 job is leased. After the week ends and `HOARFROST_SEAL_GRACE` (default 6h)
 passes, and no lease of the week is active, the coordinator:
 
-1. lists `incoming/<year>/W<week>/` and checks it against the index,
+1. reads the week's capture files from the index (not from a listing of
+   `incoming/`, which takes hours on a week of millions of files on some S3
+   servers; a file the index lacks is left out and stays in `incoming/`),
 2. splits the week into volumes of `HOARFROST_VOLUME_SIZE` capture bytes
    (default 4 GiB; a capture file is never split). Each volume is built as a
    WACZ file in the spool directory, stored as
@@ -238,9 +240,10 @@ passes, and no lease of the week is active, the coordinator:
    and `catalog/<year>/W<week>.json`, verifies the stored volumes and records
    the result in the catalog,
 5. after `HOARFROST_INCOMING_RETENTION` (default 30 days) deletes the
-   `incoming/` files of verified weeks that are on the captures list
-   (`hoarfrost cleanup` does the same on demand); other files, e.g. stored by
-   a worker whose completion came after the seal, stay and are logged. On S3
+   `incoming/` files of verified weeks that are on the captures list, with
+   their `.cdxj` (`hoarfrost cleanup` does the same on demand), without
+   listing the week; other files, e.g. stored by a worker whose completion
+   came after the seal, stay. On S3
    you may use a lifecycle rule on `incoming/` instead, but then files may go
    before a failed week is sealed again.
 
@@ -253,7 +256,8 @@ writes a checkpoint after each volume it has read
 interrupted verification goes on with the next volume too, as long as the
 catalog is the same; the file is removed when verification finishes.
 
-**Logs.** A seal logs each step with its duration: listing `incoming/`,
+**Logs.** A seal logs each step with its duration: reading the week's files
+from the index,
 building and uploading each volume (`volume built`, `volume stored`, with
 rates), moving index entries, writing the page table and verifying each
 volume (`volume verified`). Packaging and verification also log

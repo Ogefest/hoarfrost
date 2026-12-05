@@ -119,7 +119,7 @@ from `incoming/`, and its counts of `records`, `indexed` records and
 file in `incoming/` was packaged before it is removed:
 
 ```sh
-sha256sum incoming/2026/W41/<file>.warc.gz
+sha256sum incoming/2026/W41/<YYYYMMDD>/<file>.warc.gz   # or incoming/2026/W41/<file>.warc.gz in older weeks
 grep '<file>.warc.gz' weekly/2026/W41/*.captures.jsonl
 ```
 

@@ -329,7 +329,9 @@ func (c *Coordinator) Complete(ctx context.Context, comp worker.Completion) erro
 // commit indexes a capture stored under key after checking the epoch is
 // still open and the object exists, and stores its CDXJ next to it.
 func (c *Coordinator) commit(ctx context.Context, cf recorder.CaptureFile, key string) error {
-	if key != cf.Key() {
+	// Workers older than the daily directories store captures directly in
+	// the week's directory.
+	if key != cf.Key() && key != cf.Epoch.IncomingPrefix()+cf.Name {
 		return fmt.Errorf("coordinator: capture key %q does not match %q", key, cf.Key())
 	}
 	arc, err := c.lib.Archive(cf.Storage)
@@ -352,7 +354,7 @@ func (c *Coordinator) commit(ctx context.Context, cf recorder.CaptureFile, key s
 	if info.State != index.StateOpen {
 		return fmt.Errorf("%w: %s is %s", worker.ErrEpochClosed, cf.Epoch, info.State)
 	}
-	if err := arc.WriteCaptureIndex(ctx, cf); err != nil {
+	if err := arc.WriteCaptureIndex(ctx, cf, key); err != nil {
 		return fmt.Errorf("coordinator: index of %s: %w", key, err)
 	}
 	return c.idx.AddCapture(ctx, cf, key)

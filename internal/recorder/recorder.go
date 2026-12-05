@@ -146,7 +146,7 @@ type CaptureFile struct {
 }
 
 // Key returns the storage key under incoming/.
-func (c CaptureFile) Key() string { return c.Epoch.IncomingPrefix() + c.Name }
+func (c CaptureFile) Key() string { return c.Epoch.IncomingKey(c.Name) }
 
 // CDXJ returns the indexable records as CDXJ lines.
 func (c CaptureFile) CDXJ() []cdxj.Line {
