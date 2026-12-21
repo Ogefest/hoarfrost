@@ -249,3 +249,38 @@ func TestRedirectToOtherHost(t *testing.T) {
 		}
 	}
 }
+
+type mapFetcher map[string]string
+
+func (m mapFetcher) Fetch(_ context.Context, url string) ([]byte, string, string, error) {
+	body, ok := m[url]
+	if !ok {
+		return nil, "", "", export.ErrNotArchived
+	}
+	ct := "text/css"
+	if strings.HasSuffix(url, ".woff2") {
+		ct = "font/woff2"
+	}
+	return []byte(body), ct, url, nil
+}
+
+// TestDropsIntegrity checks that Subresource Integrity hashes are removed:
+// the inlined stylesheet is rewritten, so its hash would not match and a
+// browser would refuse it.
+func TestDropsIntegrity(t *testing.T) {
+	f := mapFetcher{
+		"https://example.test/a.css":   `@font-face{src:url(f.woff2)} body{color:red}`,
+		"https://example.test/f.woff2": "font",
+	}
+	page := `<html><head><link rel="stylesheet" href="/a.css" integrity="sha384-abc" crossorigin></head><body>x</body></html>`
+	out, err := export.PageFromBody(context.Background(), f, []byte(page), "text/html", "https://example.test/", export.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(out, []byte("integrity")) {
+		t.Fatalf("integrity kept: %s", out)
+	}
+	if !bytes.Contains(out, []byte(`href="data:text/css;charset=utf-8;base64,`)) {
+		t.Fatalf("stylesheet not inlined: %s", out)
+	}
+}
