@@ -304,8 +304,8 @@ func find(n *html.Node, a atom.Atom) *html.Node {
 	return nil
 }
 
-// clean removes scripts, event handlers, <base> and refresh, unwraps
-// <noscript> and declares UTF-8.
+// clean removes scripts, event handlers, integrity hashes, <base> and
+// refresh, unwraps <noscript> and declares UTF-8.
 func clean(root *html.Node, opts Options) {
 	var walk func(*html.Node)
 	walk = func(n *html.Node) {
@@ -331,17 +331,21 @@ func clean(root *html.Node, opts Options) {
 					c = next
 					continue
 				}
-				if !opts.KeepScripts {
-					attrs := c.Attr[:0]
-					for _, a := range c.Attr {
-						if strings.HasPrefix(strings.ToLower(a.Key), "on") ||
-							(a.Key == "href" && strings.HasPrefix(strings.ToLower(strings.TrimSpace(a.Val)), "javascript:")) {
-							continue
-						}
-						attrs = append(attrs, a)
+				attrs := c.Attr[:0]
+				for _, a := range c.Attr {
+					// Inlined resources are rewritten, so their Subresource
+					// Integrity hashes no longer match and browsers would
+					// refuse them (stylesheets of Nuxt sites, for one).
+					if a.Key == "integrity" {
+						continue
 					}
-					c.Attr = attrs
+					if !opts.KeepScripts && (strings.HasPrefix(strings.ToLower(a.Key), "on") ||
+						(a.Key == "href" && strings.HasPrefix(strings.ToLower(strings.TrimSpace(a.Val)), "javascript:"))) {
+						continue
+					}
+					attrs = append(attrs, a)
 				}
+				c.Attr = attrs
 			}
 			walk(c)
 			c = next
