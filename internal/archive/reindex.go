@@ -120,6 +120,7 @@ func (a *Archive) Reindex(ctx context.Context, opts ReindexOptions) (*ReindexRep
 		eps = filterEpoch(eps, opts.Epoch)
 	}
 
+	var openErrs []error
 	for i, ep := range eps {
 		if err := ctx.Err(); err != nil {
 			return rep, err
@@ -148,7 +149,14 @@ func (a *Archive) Reindex(ctx context.Context, opts ReindexOptions) (*ReindexRep
 			}
 			n, err := a.reindexOpen(ctx, ep, opts.Force)
 			if err != nil {
-				return rep, fmt.Errorf("archive: reindex %s: %w", ep, err)
+				if ctx.Err() != nil {
+					return rep, err
+				}
+				// One open week that cannot be listed (e.g. a listing
+				// timing out on a huge week) does not keep the others
+				// from being indexed.
+				a.Log.Error("indexing an open week", "epoch", ep, "err", err)
+				openErrs = append(openErrs, fmt.Errorf("archive: reindex %s: %w", ep, err))
 			}
 			if n > 0 {
 				rep.Epochs = append(rep.Epochs, ep)
@@ -159,7 +167,7 @@ func (a *Archive) Reindex(ctx context.Context, opts ReindexOptions) (*ReindexRep
 			opts.Progress(ep, i+1, len(eps))
 		}
 	}
-	return rep, nil
+	return rep, errors.Join(openErrs...)
 }
 
 func filterEpoch(eps []epoch.ID, want epoch.ID) []epoch.ID {
@@ -205,7 +213,7 @@ func (a *Archive) reindexOpen(ctx context.Context, ep epoch.ID, force bool) (int
 	} else if !errors.Is(err, storage.ErrNotExist) {
 		return 0, err
 	}
-	objs, err := a.Storage.List(ctx, ep.IncomingPrefix())
+	objs, err := a.listIncoming(ctx, ep)
 	if err != nil {
 		return 0, err
 	}

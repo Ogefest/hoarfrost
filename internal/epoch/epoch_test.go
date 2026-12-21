@@ -75,6 +75,25 @@ func TestKeys(t *testing.T) {
 	}
 }
 
+func TestIncomingKey(t *testing.T) {
+	id := MustParse("2026-W49")
+	cases := map[string]string{
+		"20261130T230016Z-pb_pl-27deccc27256.warc.gz": "incoming/2026/W49/20261130/20261130T230016Z-pb_pl-27deccc27256.warc.gz",
+		"x.warc.gz":          "incoming/2026/W49/x.warc.gz",
+		"20261399T000000Z-a": "incoming/2026/W49/20261399T000000Z-a",
+		"20261130-a.warc.gz": "incoming/2026/W49/20261130-a.warc.gz",
+	}
+	for name, want := range cases {
+		got := id.IncomingKey(name)
+		if got != want {
+			t.Errorf("IncomingKey(%q) = %q, want %q", name, got, want)
+		}
+		if ep, ok := FromKey(got); !ok || ep != id {
+			t.Errorf("FromKey(%q) = %s %v", got, ep, ok)
+		}
+	}
+}
+
 func TestVolumeKeys(t *testing.T) {
 	ep := MustParse("2026-W43")
 	if got := ep.VolumeKey(7); got != "weekly/2026/W43/2026-W43-0007.wacz" {

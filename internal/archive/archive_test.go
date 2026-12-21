@@ -262,6 +262,49 @@ func (l *listLog) Dirs(ctx context.Context, prefix string) ([]string, error) {
 	return storage.Dirs(ctx, l.Storage, prefix)
 }
 
+// stuckList never answers listings of one prefix, like an S3 server
+// listing a directory of millions of files.
+type stuckList struct {
+	storage.Storage
+	stuck string
+}
+
+func (s *stuckList) List(ctx context.Context, prefix string) ([]storage.Object, error) {
+	if strings.HasPrefix(prefix, s.stuck) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return s.Storage.List(ctx, prefix)
+}
+
+func (s *stuckList) Dirs(ctx context.Context, prefix string) ([]string, error) {
+	return storage.Dirs(ctx, s.Storage, prefix)
+}
+
+// TestReindexGivesUpOnStuckListing: an open week whose listing does not
+// finish in IncomingListTimeout is given up, and the other open weeks are
+// indexed.
+func TestReindexGivesUpOnStuckListing(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.capture("/news/article.html", "serwis-a", ep)
+	e.capture("/news/article2.html", "serwis-a", ep.Next())
+	e.idx.DeleteEpoch(ctx, "", ep)
+	e.idx.DeleteEpoch(ctx, "", ep.Next())
+
+	arc := archive.New(&stuckList{Storage: e.store, stuck: ep.IncomingPrefix()}, e.idx, filepath.Join(e.dir, "spool"), nil)
+	arc.Now = e.arc.Now
+	arc.IncomingListTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { arc.Close() })
+	rep, err := arc.Reindex(ctx, archive.ReindexOptions{Weeks: archive.OpenWeeks})
+	if err == nil || !strings.Contains(err.Error(), "gave up") {
+		t.Fatalf("err %v", err)
+	}
+	if rep == nil || rep.Captures != 1 || len(rep.Epochs) != 1 || rep.Epochs[0] != ep.Next() {
+		t.Fatalf("report %+v", rep)
+	}
+}
+
 // TestReindexListsOnlyOpenWeeks checks that the incoming files of sealed
 // weeks, kept until their retention passes, are not listed by a reindex,
 // and that sealed and open weeks can be rebuilt separately.
@@ -299,7 +342,7 @@ func TestReindexListsOnlyOpenWeeks(t *testing.T) {
 		t.Fatalf("open weeks: %+v %v", rep, err)
 	}
 	for _, p := range log.listed {
-		if strings.HasPrefix(p, "incoming/") && p != ep.Next().IncomingPrefix() {
+		if strings.HasPrefix(p, "incoming/") && !strings.HasPrefix(p, ep.Next().IncomingPrefix()) {
 			t.Fatalf("open-weeks reindex listed %q (all listed: %v)", p, log.listed)
 		}
 	}
@@ -313,7 +356,7 @@ func TestReindexListsOnlyOpenWeeks(t *testing.T) {
 		t.Fatalf("missing indexes %d %v", n, err)
 	}
 	for _, p := range log.listed {
-		if strings.HasPrefix(p, "incoming/") && p != ep.Next().IncomingPrefix() {
+		if strings.HasPrefix(p, "incoming/") && !strings.HasPrefix(p, ep.Next().IncomingPrefix()) {
 			t.Fatalf("WriteMissingIndexes listed %q", p)
 		}
 	}
@@ -478,17 +521,70 @@ func TestWriteMissingIndexes(t *testing.T) {
 	}
 }
 
-func TestSealIncludesUnindexedCaptures(t *testing.T) {
+// TestSealPackagesIndexedCaptures: seal takes the capture files from the
+// index, not from listing storage; a file the index lacks is packaged once
+// Reindex has added it.
+func TestSealPackagesIndexedCaptures(t *testing.T) {
 	e := newEnv(t)
+	ctx := context.Background()
 	cf := e.capture("/news/article.html", "serwis-a", ep)
-	e.idx.DeleteEpoch(context.Background(), "", ep)
-	cat, err := e.arc.Seal(context.Background(), ep)
+	e.idx.DeleteEpoch(ctx, "", ep)
+	if _, err := e.arc.Seal(ctx, ep); !errors.Is(err, archive.ErrEmptyEpoch) {
+		t.Fatalf("seal without indexed captures: %v", err)
+	}
+	if _, err := e.arc.Reindex(ctx, archive.ReindexOptions{Weeks: archive.OpenWeeks}); err != nil {
+		t.Fatal(err)
+	}
+	cat, err := e.arc.Seal(ctx, ep)
 	if err != nil {
 		t.Fatal(err)
 	}
-	m, _ := e.arc.ReadManifest(context.Background(), ep.VolumeCapturesKey(1))
+	m, _ := e.arc.ReadManifest(ctx, ep.VolumeCapturesKey(1))
 	if cat.Pages != 1 || cat.State != index.StateVerified || m.Captures[0].Key != cf.Key() {
 		t.Fatalf("catalog %+v", cat)
+	}
+}
+
+// TestLegacyFlatIncoming: a week begun before the daily directories holds
+// capture files directly in its directory beside those in daily
+// directories; reindex, seal and cleanup handle both.
+func TestLegacyFlatIncoming(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	a := e.capture("/news/article.html", "serwis-a", ep)
+	b := e.capture("/news/article2.html", "serwis-a", ep)
+	if !strings.HasPrefix(a.Key(), ep.IncomingPrefix()+a.Name[:8]+"/") {
+		t.Fatalf("key %s not in a daily directory", a.Key())
+	}
+	// Move a to where older versions stored it.
+	flat := ep.IncomingPrefix() + a.Name
+	data, err := storage.ReadAll(ctx, e.store, a.Key())
+	if err != nil {
+		t.Fatal(err)
+	}
+	storage.PutBytes(ctx, e.store, flat, data)
+	e.store.Delete(ctx, a.Key())
+	e.idx.DeleteEpoch(ctx, "", ep)
+	rep, err := e.arc.Reindex(ctx, archive.ReindexOptions{Weeks: archive.OpenWeeks})
+	if err != nil || rep.Captures != 2 {
+		t.Fatalf("reindex %+v %v", rep, err)
+	}
+	files, _ := e.idx.Files(ctx, "", ep)
+	if _, ok := files[flat]; !ok {
+		t.Fatalf("flat file not indexed: %v", files)
+	}
+	if _, ok := files[b.Key()]; !ok {
+		t.Fatalf("daily file not indexed: %v", files)
+	}
+	if _, err := e.arc.Seal(ctx, ep); err != nil {
+		t.Fatal(err)
+	}
+	e.arc.Now = func() time.Time { return time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC) }
+	if n, err := e.arc.Cleanup(ctx); err != nil || n != 2 {
+		t.Fatalf("cleanup %d %v", n, err)
+	}
+	if left, _ := e.store.List(ctx, ep.IncomingPrefix()); len(left) != 0 {
+		t.Fatalf("left %+v", left)
 	}
 }
 

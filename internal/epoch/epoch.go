@@ -81,6 +81,32 @@ func (id ID) path() string {
 // IncomingPrefix is the storage prefix for working capture files.
 func (id ID) IncomingPrefix() string { return "incoming/" + id.path() + "/" }
 
+// IncomingKey is the storage key of a capture file of the week. Capture
+// names start with their UTC time (20261130T230016Z-...), and files go
+// into a directory of that day (incoming/2026/W49/20261130/...), so that
+// no directory holds millions of files: some S3 servers storing objects as
+// files (e.g. versitygw) answer each page of listing such a directory in
+// minutes. Names without a date stay directly in the week's directory,
+// where weeks before this layout keep all their files. Listings of a week
+// read the week's directory and each daily directory separately.
+func (id ID) IncomingKey(name string) string {
+	if d, ok := nameDay(name); ok {
+		return id.IncomingPrefix() + d + "/" + name
+	}
+	return id.IncomingPrefix() + name
+}
+
+// nameDay returns the UTC day a capture name starts with (YYYYMMDDT...).
+func nameDay(name string) (string, bool) {
+	if len(name) < 9 || name[8] != 'T' {
+		return "", false
+	}
+	if _, err := time.Parse("20060102", name[:8]); err != nil {
+		return "", false
+	}
+	return name[:8], true
+}
+
 // WeeklyKey is the storage key of the single WACZ package of weeks sealed
 // before packages were split into volumes.
 func (id ID) WeeklyKey() string { return "weekly/" + id.path() + ".wacz" }

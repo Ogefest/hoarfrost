@@ -120,6 +120,46 @@ func Dirs(ctx context.Context, s Storage, prefix string) ([]string, error) {
 	return out, nil
 }
 
+// ShallowLister is implemented by backends that list one level below a
+// prefix: the objects directly under it and its directories, without
+// listing the objects in those directories.
+type ShallowLister interface {
+	// ListShallow returns the objects directly under prefix ("" or
+	// ending in "/") and the prefixes one level below it, each ending in
+	// "/", both sorted.
+	ListShallow(ctx context.Context, prefix string) ([]Object, []string, error)
+}
+
+// ListShallow returns the objects directly under prefix ("" or ending in
+// "/") and the prefixes one level below it (see ShallowLister). Backends
+// without their own implementation list every object under prefix.
+func ListShallow(ctx context.Context, s Storage, prefix string) ([]Object, []string, error) {
+	if prefix != "" && !strings.HasSuffix(prefix, "/") {
+		return nil, nil, fmt.Errorf("storage: shallow list of %q: prefix must end in /", prefix)
+	}
+	if l, ok := s.(ShallowLister); ok {
+		return l.ListShallow(ctx, prefix)
+	}
+	all, err := s.List(ctx, prefix)
+	if err != nil {
+		return nil, nil, err
+	}
+	var objs []Object
+	var dirs []string
+	for _, o := range all {
+		rest := o.Key[len(prefix):]
+		i := strings.Index(rest, "/")
+		if i < 0 {
+			objs = append(objs, o)
+			continue
+		}
+		if d := prefix + rest[:i+1]; len(dirs) == 0 || dirs[len(dirs)-1] != d {
+			dirs = append(dirs, d)
+		}
+	}
+	return objs, dirs, nil
+}
+
 // Stream reads a whole object sequentially.
 func Stream(ctx context.Context, s Storage, key string) (io.ReadCloser, int64, error) {
 	if st, ok := s.(Streamer); ok {

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"path"
@@ -21,13 +22,14 @@ func IndexKey(warcKey string) string {
 	return strings.TrimSuffix(warcKey, ".warc.gz") + ".cdxj"
 }
 
-// WriteCaptureIndex stores the CDXJ index of a capture next to its WARC file.
-func (a *Archive) WriteCaptureIndex(ctx context.Context, cf recorder.CaptureFile) error {
+// WriteCaptureIndex stores the CDXJ index of a capture next to its WARC
+// file, stored under key.
+func (a *Archive) WriteCaptureIndex(ctx context.Context, cf recorder.CaptureFile, key string) error {
 	var b bytes.Buffer
 	if err := cdxj.Write(&b, cf.CDXJ()); err != nil {
 		return err
 	}
-	return storage.PutBytes(ctx, a.Storage, IndexKey(cf.Key()), b.Bytes())
+	return storage.PutBytes(ctx, a.Storage, IndexKey(key), b.Bytes())
 }
 
 // WriteMissingIndexes writes the CDXJ index of incoming WARC files of open
@@ -46,6 +48,7 @@ func (a *Archive) WriteMissingIndexes(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	n := 0
+	var errs []error
 	for _, ep := range eps {
 		if sealed[ep] {
 			continue
@@ -53,14 +56,18 @@ func (a *Archive) WriteMissingIndexes(ctx context.Context) (int, error) {
 		m, err := a.writeMissingIndexes(ctx, ep)
 		n += m
 		if err != nil {
-			return n, err
+			if ctx.Err() != nil {
+				return n, err
+			}
+			// A week that cannot be listed does not hold up the others.
+			errs = append(errs, fmt.Errorf("archive: capture indexes of %s: %w", ep, err))
 		}
 	}
-	return n, nil
+	return n, errors.Join(errs...)
 }
 
 func (a *Archive) writeMissingIndexes(ctx context.Context, ep epoch.ID) (int, error) {
-	objs, err := a.Storage.List(ctx, ep.IncomingPrefix())
+	objs, err := a.listIncoming(ctx, ep)
 	if err != nil {
 		return 0, err
 	}
@@ -85,7 +92,7 @@ func (a *Archive) writeMissingIndexes(ctx context.Context, ep epoch.ID) (int, er
 		if err != nil {
 			return n, fmt.Errorf("archive: scan %s: %w", o.Key, err)
 		}
-		if err := a.WriteCaptureIndex(ctx, cf); err != nil {
+		if err := a.WriteCaptureIndex(ctx, cf, o.Key); err != nil {
 			return n, err
 		}
 		n++
