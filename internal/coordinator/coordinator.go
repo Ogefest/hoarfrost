@@ -941,7 +941,8 @@ func (c *Coordinator) RecoverInterrupted(ctx context.Context) error {
 
 // SealDue seals every open epoch whose week ended more than the grace
 // period ago and has no active leases, and tries again weeks whose seal
-// failed (up to SealAttempts, every SealRetry).
+// failed or stopped before its verification finished (up to SealAttempts,
+// every SealRetry).
 func (c *Coordinator) SealDue(ctx context.Context) error {
 	var errs []error
 	if err := c.RecoverInterrupted(ctx); err != nil {
@@ -966,9 +967,11 @@ func (c *Coordinator) SealDue(ctx context.Context) error {
 			if files, err := c.idx.Files(ctx, e.Storage, e.Epoch); err != nil || len(files) == 0 {
 				continue
 			}
-		case e.State == index.StateFailed && e.WACZKey == "":
-			// Sealing failed before a package was verified; a failed
-			// verification needs a person.
+		case e.State == index.StateFailed && (e.WACZKey == "" || e.VerifiedAt.IsZero()):
+			// Sealing failed before the packages were stored, or with
+			// them stored before their verification gave a result (cut
+			// short by a restart, say): sealing again finishes it. A
+			// verification that found problems needs a person.
 			f := failures[sealrun.Key{Storage: e.Storage, Epoch: e.Epoch}]
 			if f.Attempts >= c.opts.SealAttempts || now.Sub(f.Last.Finished) < c.opts.SealRetry {
 				continue

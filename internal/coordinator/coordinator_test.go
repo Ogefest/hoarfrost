@@ -906,6 +906,71 @@ func TestInterruptedSealIsFlaggedAndRetried(t *testing.T) {
 	}
 }
 
+// TestSealStoppedWhileVerifyingIsFinished: a week whose packages and
+// catalog were written but whose verification was cut short by a restart
+// (failed, with its packages, without a verification result) is verified
+// by the next round instead of staying failed for good.
+func TestSealStoppedWhileVerifyingIsFinished(t *testing.T) {
+	e := newEnv(t, basicSources, time.Minute)
+	ctx := context.Background()
+	e.coord.AddURL(ctx, coordinator.URLRequest{URL: e.site.URL + "/news/article.html"})
+	e.drain(e.worker("w", false))
+	ep := epoch.Of(time.Now())
+	now := ep.End().Add(7 * time.Hour)
+	e.coord.Now = func() time.Time { return now }
+	if err := e.coord.SealDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// What a shutdown during verification leaves behind.
+	arc := archive.New(e.store, e.idx, filepath.Join(e.dir, "spool"), nil)
+	cat, err := arc.ReadCatalog(ctx, ep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat.Verification, cat.State = nil, index.StateSealed
+	if err := arc.WriteCatalog(ctx, cat); err != nil {
+		t.Fatal(err)
+	}
+	info, _ := e.idx.Epoch(ctx, "", ep)
+	info.State, info.VerifiedAt, info.Error = index.StateFailed, time.Time{}, "sealing stopped by shutdown; it resumes after the start"
+	if err := e.idx.SetEpoch(ctx, info); err != nil {
+		t.Fatal(err)
+	}
+	sealrun.New(e.db).Record(ctx, "default", ep, "vm", sealrun.OutcomeStopped, "stopped")
+
+	if err := e.coord.SealDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	info, _ = e.idx.Epoch(ctx, "", ep)
+	if info.State != index.StateVerified || info.VerifiedAt.IsZero() || info.Error != "" {
+		t.Fatalf("not verified after the restart: %+v", info)
+	}
+	if cat, err := arc.ReadCatalog(ctx, ep); err != nil || cat.Verification == nil || !cat.Verification.OK {
+		t.Fatalf("catalog %+v, %v", cat, err)
+	}
+
+	// A verification that found problems is left to a person.
+	info.State, info.Error = index.StateFailed, "x: digest mismatch"
+	e.idx.SetEpoch(ctx, info)
+	n := len(mustRuns(t, e))
+	if err := e.coord.SealDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(mustRuns(t, e)); got != n {
+		t.Fatalf("a week that failed verification was sealed again: %d runs, had %d", got, n)
+	}
+}
+
+func mustRuns(t *testing.T, e *env) []sealrun.Run {
+	t.Helper()
+	runs, err := e.coord.SealRuns(context.Background(), 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return runs
+}
+
 // TestRetriedSealIsNoError: while a failed week is being sealed again, it
 // is not reported as failed; it is again if that attempt fails too.
 func TestRetriedSealIsNoError(t *testing.T) {

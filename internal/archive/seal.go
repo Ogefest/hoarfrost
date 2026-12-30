@@ -39,6 +39,10 @@ const (
 	PhaseVerifying  = "verifying"
 )
 
+// stoppedByShutdown is the error of a week whose seal was cut short by the
+// process shutting down.
+const stoppedByShutdown = "sealing stopped by shutdown; it resumes after the start"
+
 // SealOptions configure Seal.
 type SealOptions struct {
 	// Progress reports the current phase; done and total count bytes in
@@ -86,7 +90,7 @@ func (a *Archive) SealWith(ctx context.Context, ep epoch.ID, opts SealOptions) (
 		}
 		if ctx.Err() != nil {
 			// Shutdown, not a fault of the week: it resumes after the start.
-			info.Error = "sealing stopped by shutdown; it resumes after the start"
+			info.Error = stoppedByShutdown
 		}
 		// With the catalog written only verification could not finish:
 		// the week keeps its packages and is verified again, not resealed.
@@ -121,6 +125,15 @@ func (a *Archive) alreadySealed(ctx context.Context, c *Catalog, opts SealOption
 	a.Log.Warn("verifying a week sealed without verification", "epoch", c.Epoch)
 	v, err := a.VerifyWith(ctx, c.Epoch, VerifyOptions{Progress: func(done, total int64) { opts.progress(PhaseVerifying, done, total) }})
 	if err != nil {
+		// The week keeps its packages and stays without a verification
+		// result: that is how it is found and verified again.
+		info.State, info.Error = index.StateFailed, err.Error()
+		if ctx.Err() != nil {
+			info.Error = stoppedByShutdown
+		}
+		if serr := a.Index.SetEpoch(context.WithoutCancel(ctx), info); serr != nil {
+			a.Log.Error("recording verification failure", "epoch", c.Epoch, "err", serr)
+		}
 		return nil, err
 	}
 	c.Verification, c.State = v, stateFor(v)
